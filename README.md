@@ -23,6 +23,6 @@ Switch between the street map and satellite imagery (Esri World Imagery) with th
 - Stretches already used cost more, so loops rarely double back; dead-end detours are cut out.
 - "Paths and quiet streets" makes footpaths, tracks and residential streets cheaper than main roads. Motorways, private paths and paths with no foot access are left out.
 
-- Elevation comes from the public Terrarium terrain tiles on AWS (open elevation data such as SRTM). Heights are sampled every 20 m, smoothed over about 100 m, and rises under 2 m are ignored, so the climb is an estimate, usually within 10–20% of what a GPS watch with a barometer records.
+- Elevation comes from the public Terrarium terrain tiles on AWS (open elevation data such as SRTM). Heights are sampled every 20 m, smoothed over about 100 m, and rises under 2 m are ignored, so treat the climb as an estimate: it can differ from what a watch records.
 
 Map data © OpenStreetMap contributors. Check paths are open and safe before running them.
