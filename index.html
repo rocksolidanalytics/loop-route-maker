@@ -38,6 +38,11 @@ button:disabled{opacity:.5;cursor:default}
 #opts button{min-height:36px;padding:6px 10px;font-size:14px;font-weight:500}
 #opts button[aria-current=true]{background:var(--acc);color:#fff}
 .note{font-size:13px;color:var(--mute)}
+.stats{display:flex;align-items:baseline;gap:24px;flex-wrap:wrap}
+#up{color:var(--acc);font-size:36px}
+#up small{font-size:16px}
+#prof{display:none;width:100%;height:90px;overflow:visible}
+#prof text{font:12px Inter,sans-serif;fill:var(--mute)}
 #map{height:100vh}
 .kmtip{background:var(--acc);color:#fff;border:0;font:600 12px Inter,sans-serif;padding:1px 5px;border-radius:6px;box-shadow:none}
 .kmtip::before{display:none}
@@ -115,7 +120,9 @@ button:disabled{opacity:.5;cursor:default}
   <p id="status" role="status"></p>
 
   <section id="result">
-    <div class="big" id="dist">0 <small>km</small></div>
+    <div class="stats"><div class="big" id="dist">0 <small>km</small></div><div class="big" id="up"></div></div>
+    <p class="note" id="elevNote"></p>
+    <svg id="prof" role="img" aria-label="Elevation profile of the route"></svg>
     <p class="note" id="meta"></p>
     <div>
       <label>Routes of this distance</label>
@@ -366,11 +373,47 @@ function overlap(G, a, b) {
   return common / Math.min(a.len, b.len);
 }
 
-function toGPX(line, name) {
-  const pts = line.map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`).join('\n');
+// ---- Elevation, from Terrarium terrain tiles (height = R*256 + G + B/256 - 32768 metres) ----
+// Fractional tile coordinates of a point at zoom z.
+function tileXY(p, z) {
+  const n = 2 ** z, la = rad(p[0]);
+  return [(p[1] + 180) / 360 * n, (1 - Math.asinh(Math.tan(la)) / Math.PI) / 2 * n];
+}
+
+// Points every `step` metres along a line, each with its distance from the start.
+function sampleLine(line, step = 20) {
+  const out = [{ p: line[0], d: 0 }];
+  let d = 0, next = step;
+  for (let k = 1; k < line.length; k++) {
+    const a = line[k - 1], b = line[k], L = dist(a, b);
+    while (L > 0 && next <= d + L) {
+      const t = (next - d) / L;
+      out.push({ p: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], d: next });
+      next += step;
+    }
+    d += L;
+  }
+  if (d > out[out.length - 1].d) out.push({ p: line[line.length - 1], d });
+  return out;
+}
+
+// Climb and descent from heights sampled along a route. Heights are smoothed over about 100 m and
+// small wobbles under 2 m are ignored, so terrain-model noise does not add up to fake climbing.
+function climb(hs) {
+  const w = 2, sm = hs.map((_, i) => { let s = 0, n = 0; for (let j = Math.max(0, i - w); j <= Math.min(hs.length - 1, i + w); j++) { s += hs[j]; n++; } return s / n; });
+  let up = 0, down = 0, ref = sm[0];
+  for (const h of sm) {
+    if (h - ref >= 2) { up += h - ref; ref = h; }
+    else if (ref - h >= 2) { down += ref - h; ref = h; }
+  }
+  return { up, down, min: Math.min(...sm), max: Math.max(...sm), smooth: sm };
+}
+
+function toGPX(line, name, ele) {
+  const pts = line.map((p, i) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${ele ? `<ele>${ele[i].toFixed(1)}</ele>` : ''}</trkpt>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Loop route maker" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${name}</name><trkseg>\n${pts}\n</trkseg></trk>\n</gpx>\n`;
 }
-if (typeof module !== 'undefined') module.exports = { dist, offset, overpassQuery, buildGraph, makeRoute, plans, similarPlans, overlap, routeLine, toGPX };
+if (typeof module !== 'undefined') module.exports = { dist, offset, overpassQuery, buildGraph, makeRoute, plans, similarPlans, overlap, routeLine, tileXY, sampleLine, climb, toGPX };
 // ===== CORE END =====
 </script>
 <script>
@@ -493,6 +536,82 @@ function prefetch() {
   if (start && km >= 1 && km <= 42) network(start, reach(km, segVal('mode'))).catch(() => {});
 }
 
+// ---- Elevation: read heights from Terrarium terrain tiles (public, open data on AWS) ----
+const ELEV_Z = 13, tiles = new Map();
+function tile(tx, ty) {
+  const k = `${ELEV_Z}/${tx}/${ty}`;
+  if (!tiles.has(k)) tiles.set(k, new Promise(res => {
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 256;
+        const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0);
+        res(g.getImageData(0, 0, 256, 256).data);
+      } catch { res(null); }
+    };
+    im.onerror = () => { tiles.delete(k); res(null); };
+    im.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${k}.png`;
+  }));
+  return tiles.get(k);
+}
+// Heights in metres at each point, blending the four nearest terrain pixels.
+async function heights(pts) {
+  const g = pts.map(p => { const [x, y] = tileXY(p, ELEV_Z); return [x * 256 - .5, y * 256 - .5]; });
+  const need = new Map();
+  for (const [gx, gy] of g) for (const dx of [0, 1]) for (const dy of [0, 1]) {
+    const tx = Math.floor((Math.floor(gx) + dx) / 256), ty = Math.floor((Math.floor(gy) + dy) / 256);
+    need.set(`${tx}/${ty}`, [tx, ty]);
+  }
+  const data = new Map();
+  await Promise.all([...need].map(async ([k, [tx, ty]]) => data.set(k, await tile(tx, ty))));
+  const at = (ix, iy) => {
+    const d = data.get(`${Math.floor(ix / 256)}/${Math.floor(iy / 256)}`);
+    if (!d) return NaN;
+    const i = ((((iy % 256) + 256) % 256) * 256 + (((ix % 256) + 256) % 256)) * 4;
+    return d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768;
+  };
+  return g.map(([gx, gy]) => {
+    const ix = Math.floor(gx), iy = Math.floor(gy), fx = gx - ix, fy = gy - iy;
+    return at(ix, iy) * (1 - fx) * (1 - fy) + at(ix + 1, iy) * fx * (1 - fy) + at(ix, iy + 1) * (1 - fx) * fy + at(ix + 1, iy + 1) * fx * fy;
+  });
+}
+async function addElevation(r) {
+  try {
+    const s = sampleLine(r.line), hs = await heights(s.map(x => x.p));
+    if (hs.some(isNaN)) throw new Error('missing terrain');
+    r.elev = { ...climb(hs), d: s.map(x => x.d) };
+    r.ele = await heights(r.line);
+    if (r.ele.some(isNaN)) r.ele = null;
+  } catch { r.elev = false; }
+  if (options.includes(r)) { drawChips(); if (options[current] === r) drawElev(); }
+}
+
+function drawElev() {
+  const r = options[current], svg = $('prof');
+  const e = r && r.elev;
+  $('up').innerHTML = e ? `↑${Math.round(e.up)} <small>m up</small>` : '';
+  $('elevNote').textContent = e === undefined ? 'Working out the climb…'
+    : e === false ? 'Elevation is not available for this route right now.'
+    : `${Math.round(e.up)} m of climbing in total. The route stays between ${Math.round(e.min)} and ${Math.round(e.max)} m above sea level.`;
+  if (!e) { svg.style.display = 'none'; return; }
+  svg.style.display = 'block';
+  const W = svg.clientWidth || 300, H = 90, total = e.d[e.d.length - 1];
+  const lo = e.min, hi = Math.max(e.max, lo + 25);
+  const X = v => v / total * W, Y = v => H - 18 - (v - lo) / (hi - lo) * (H - 34);
+  const pts = e.smooth.map((v, i) => `${X(e.d[i]).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+  const ticks = [];
+  for (let km = 1; km * 1000 < total - 400; km++) if (total < 12000 || km % 2 === 0) ticks.push(`<text x="${X(km * 1000).toFixed(1)}" y="${H - 2}" text-anchor="middle">${km}</text>`);
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = `<polygon points="0,${H - 18} ${pts} ${W},${H - 18}" fill="#ff5a1f" fill-opacity=".18"/>` +
+    `<polyline points="${pts}" fill="none" stroke="#ff5a1f" stroke-width="2" stroke-linejoin="round"/>` +
+    `<line x1="0" x2="${W}" y1="${H - 18}" y2="${H - 18}" stroke="currentColor" stroke-opacity=".2"/>` +
+    `<text x="0" y="${Y(e.max) - 5}">${Math.round(e.max)} m</text>` + ticks.join('') +
+    `<text x="${W}" y="${H - 2}" text-anchor="end">km</text>`;
+}
+const profObs = new ResizeObserver(() => drawElev());
+profObs.observe($('prof'));
+
 const WANT = 6;
 
 // Settle the map and settings, then fill `options` from `todo` plans, skipping near-copies of routes already listed.
@@ -519,6 +638,7 @@ async function build(todo, keep) {
       const p = list[i], r = makeRoute(G, start, target, p.heading, mode, p.spin, p.shape);
       if (!r || options.some(o => overlap(G, r, o) > .7)) continue;
       r.line = routeLine(G, r); r.mode = mode; r.g = G;
+      addElevation(r);
       options.push(r);
       if (options.length === 1) { show(0); window.scrollTo({ top: 0, behavior: 'smooth' }); } else drawChips();
     }
@@ -547,7 +667,7 @@ addEventListener('keydown', e => {
 });
 
 function drawChips() {
-  $('opts').innerHTML = options.map((o, k) => `<button type="button" data-i="${k}" aria-current="${k === current}">${(o.len / 1000).toFixed(1)} km</button>`).join('');
+  $('opts').innerHTML = options.map((o, k) => `<button type="button" data-i="${k}" aria-current="${k === current}">${(o.len / 1000).toFixed(1)} km${o.elev ? ` · ↑${Math.round(o.elev.up)} m` : ''}</button>`).join('');
   $('count').textContent = `${current + 1} of ${options.length}`;
   $('prev').parentNode.classList.toggle('on', options.length > 1);
 }
@@ -574,6 +694,7 @@ function show(i) {
     ? `Out and back, heading ${compass}.`
     : `Loop heading ${compass} first. ${Math.round(r.repeat * 100)}% of it runs on the same stretch twice.`;
   drawChips();
+  drawElev();
 }
 $('opts').addEventListener('click', e => { const b = e.target.closest('button'); if (b) show(+b.dataset.i); });
 
@@ -581,7 +702,7 @@ $('gpx').onclick = () => {
   const r = options[current]; if (!r) return;
   const name = `${(r.len / 1000).toFixed(1)} km ${r.mode === 'out' ? 'out and back' : 'loop'}`;
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([toGPX(r.line, name)], { type: 'application/gpx+xml' }));
+  a.href = URL.createObjectURL(new Blob([toGPX(r.line, name, r.ele)], { type: 'application/gpx+xml' }));
   a.download = name.replace(/ /g, '-') + '.gpx';
   document.body.appendChild(a); a.click(); a.remove();
 };
