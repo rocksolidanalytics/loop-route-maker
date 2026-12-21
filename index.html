@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loop route maker</title>
+<meta name="description" content="Makes a running loop of a chosen distance from where you are, using only the OpenStreetMap path and road network. It uses no data about where other people run.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0b10);--ink:light-dark(#0b0b10,#f4f4f6);--mute:light-dark(#5b5b66,#a4a4b0);--line:light-dark(#e4e4ea,#26262e);--acc:#ff5a1f;--field:light-dark(#f4f4f6,#17171d)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;display:grid;grid-template-columns:360px 1fr;overflow:hidden}
+aside{padding:20px;overflow-y:auto;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:16px}
+h1{font:700 32px/1.05 "Space Grotesk",system-ui,sans-serif;margin:0}
+p{margin:0}
+.sub{color:var(--mute);font-size:14px}
+label{display:block;font-size:13px;color:var(--mute);margin-bottom:4px}
+input,select,button{font:inherit;font-size:16px;border-radius:10px;min-height:44px}
+input,select{width:100%;padding:8px 12px;border:1px solid var(--line);background:var(--field);color:var(--ink)}
+button{border:0;padding:10px 14px;cursor:pointer;background:var(--field);color:var(--ink);font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+.go{background:var(--acc);color:#fff;width:100%;font-size:18px}
+.row{display:flex;gap:8px}
+.row>*{flex:1}
+.seg{display:flex;background:var(--field);border-radius:10px;padding:3px}
+.seg button{flex:1;min-height:38px;background:none}
+.seg button[aria-pressed=true]{background:var(--bg);box-shadow:0 1px 3px #0003}
+#status{font-size:14px;color:var(--mute);min-height:21px}
+#status.err{color:#d93a3a}
+.big{font:700 48px/1 "Space Grotesk",system-ui,sans-serif}
+.big small{font-size:20px;color:var(--mute);font-weight:500}
+#result{display:none;flex-direction:column;gap:12px;border-top:1px solid var(--line);padding-top:16px}
+#opts{display:flex;flex-wrap:wrap;gap:6px}
+#opts button{min-height:36px;padding:6px 10px;font-size:14px;font-weight:500}
+#opts button[aria-current=true]{background:var(--acc);color:#fff}
+.note{font-size:13px;color:var(--mute)}
+#map{height:100vh}
+.kmtip{background:var(--acc);color:#fff;border:0;font:600 12px Inter,sans-serif;padding:1px 5px;border-radius:6px;box-shadow:none}
+.kmtip::before{display:none}
+@media(max-width:760px){
+  body{grid-template-columns:1fr;grid-template-rows:55vh auto;overflow:auto}
+  #map{height:55vh;grid-row:1}
+  aside{grid-row:2;border-right:0}
+  h1{font-size:28px}
+}
+</style>
+</head>
+<body>
+<aside>
+  <div>
+    <h1>Loop route maker</h1>
+    <p class="sub">Pick a start point and a distance to get a running route. It's built only from the OpenStreetMap path and road network, with no data about where other people run.</p>
+  </div>
+
+  <div>
+    <label for="q">Start point</label>
+    <div class="row">
+      <input id="q" placeholder="Search a place, or click the map" autocomplete="off">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="find" type="button">Search</button>
+      <button id="here" type="button">Use my location</button>
+    </div>
+  </div>
+
+  <div class="row">
+    <div>
+      <label for="km">Distance (km)</label>
+      <input id="km" type="number" min="1" max="42" step="0.5" value="10" inputmode="decimal">
+    </div>
+    <div>
+      <label for="dir">Head towards</label>
+      <select id="dir">
+        <option value="">Any direction</option>
+        <option value="0">North</option><option value="90">East</option>
+        <option value="180">South</option><option value="270">West</option>
+      </select>
+    </div>
+  </div>
+
+  <div>
+    <label>Route type</label>
+    <div class="seg" id="mode">
+      <button type="button" data-v="loop" aria-pressed="true">Loop</button>
+      <button type="button" data-v="out" aria-pressed="false">Out and back</button>
+    </div>
+  </div>
+
+  <div>
+    <label>Prefer</label>
+    <div class="seg" id="pref">
+      <button type="button" data-v="quiet" aria-pressed="true">Paths and quiet streets</button>
+      <button type="button" data-v="any" aria-pressed="false">Any road</button>
+    </div>
+  </div>
+
+  <button class="go" id="gen" type="button">Make route</button>
+  <p id="status" role="status"></p>
+
+  <section id="result">
+    <div class="big" id="dist">0 <small>km</small></div>
+    <p class="note" id="meta"></p>
+    <div>
+      <label>Other options</label>
+      <div id="opts"></div>
+    </div>
+    <div class="row">
+      <button id="gpx" type="button">Download GPX</button>
+      <button id="more" type="button">New options</button>
+    </div>
+    <p class="note">The GPX file opens in Garmin, Coros, Suunto, Komoot and Strava (as a route).</p>
+  </section>
+
+  <p class="note" style="margin-top:auto">Map data © OpenStreetMap contributors, fetched from the Overpass API. Check that paths are open and safe before you run them.</p>
+</aside>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ===== CORE START (no DOM; also runs in Node for testing) =====
+const EARTH = 6371000;
+const rad = d => d * Math.PI / 180;
+function dist(a, b) {
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH * Math.asin(Math.sqrt(s));
+}
+function offset(p, meters, bearingDeg) {
+  const br = rad(bearingDeg), d = meters / EARTH, la = rad(p[0]), lo = rad(p[1]);
+  const la2 = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(br));
+  const lo2 = lo + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(la2));
+  return [la2 * 180 / Math.PI, lo2 * 180 / Math.PI];
+}
+
+// Cost multipliers per highway type: lower is preferred.
+const QUIET = { footway: .8, path: .8, pedestrian: .8, track: .85, cycleway: .9, bridleway: .9, living_street: .85,
+  steps: 1.6, residential: 1, unclassified: 1, service: 1.1, road: 1.1, tertiary: 1.25, tertiary_link: 1.25,
+  secondary: 1.5, secondary_link: 1.5, primary: 1.9, primary_link: 1.9, trunk: 3, trunk_link: 3 };
+const MIN_MULT = .8;
+
+function walkable(t) {
+  if (!(t.highway in QUIET) || t.area === 'yes') return false;
+  const foot = t.foot || '', okFoot = /^(yes|designated|permissive)$/.test(foot);
+  if (/^(no|private|use_sidepath)$/.test(foot)) return false;
+  if (/^(no|private)$/.test(t.access || '') && !okFoot) return false;
+  if (/^trunk/.test(t.highway) && !okFoot && !/^(both|left|right|yes)$/.test(t.sidewalk || '')) return false;
+  return true;
+}
+
+function overpassQuery(center, radius) {
+  return `[out:json][timeout:90];way["highway"](around:${Math.round(radius)},${center[0].toFixed(6)},${center[1].toFixed(6)});out body;>;out skel qt;`;
+}
+
+// Build an undirected graph from Overpass JSON. Keeps only the largest connected piece.
+function buildGraph(osm, pref) {
+  const coord = new Map();
+  for (const e of osm.elements) if (e.type === 'node') coord.set(e.id, [e.lat, e.lon]);
+  const idx = new Map(), pts = [], adj = [], edges = [];
+  const node = id => {
+    let i = idx.get(id);
+    if (i === undefined) { i = pts.length; idx.set(id, i); pts.push(coord.get(id)); adj.push([]); }
+    return i;
+  };
+  for (const w of osm.elements) {
+    if (w.type !== 'way' || !w.tags || !walkable(w.tags)) continue;
+    const mult = pref === 'any' ? (/^(steps)$/.test(w.tags.highway) ? 1.5 : 1) : QUIET[w.tags.highway];
+    for (let k = 1; k < w.nodes.length; k++) {
+      if (!coord.has(w.nodes[k - 1]) || !coord.has(w.nodes[k])) continue;
+      const a = node(w.nodes[k - 1]), b = node(w.nodes[k]);
+      if (a === b) continue;
+      const len = dist(pts[a], pts[b]), e = edges.length;
+      edges.push({ a, b, len, cost: len * mult });
+      adj[a].push(e); adj[b].push(e);
+    }
+  }
+  // largest component
+  const comp = new Int32Array(pts.length).fill(-1);
+  let best = -1, bestSize = 0;
+  for (let s = 0, c = 0; s < pts.length; s++) {
+    if (comp[s] >= 0) continue;
+    const stack = [s]; comp[s] = c; let size = 0;
+    while (stack.length) {
+      const u = stack.pop(); size++;
+      for (const e of adj[u]) { const v = edges[e].a === u ? edges[e].b : edges[e].a; if (comp[v] < 0) { comp[v] = c; stack.push(v); } }
+    }
+    if (size > bestSize) { bestSize = size; best = c; }
+    c++;
+  }
+  return { pts, adj, edges, comp, main: best, size: bestSize, minMult: pref === 'any' ? 1 : MIN_MULT };
+}
+
+function nearest(G, p) {
+  let bi = -1, bd = Infinity;
+  const cosLat = Math.cos(rad(p[0]));
+  for (let i = 0; i < G.pts.length; i++) {
+    if (G.comp[i] !== G.main) continue;
+    const q = G.pts[i], dy = q[0] - p[0], dx = (q[1] - p[1]) * cosLat, d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; bi = i; }
+  }
+  return bi;
+}
+
+// A* search; `used` counts how often each edge is already in the route, which is penalised to avoid repeats.
+function shortest(G, src, dst, used) {
+  const n = G.pts.length, g = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1);
+  const heap = [], target = G.pts[dst], h = i => dist(G.pts[i], target) * G.minMult;
+  const push = (f, i) => { heap.push([f, i]); let k = heap.length - 1; while (k) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let m = k; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === k) break; [heap[m], heap[k]] = [heap[k], heap[m]]; k = m; } } return top; };
+  g[src] = 0; push(h(src), src);
+  while (heap.length) {
+    const [f, u] = pop();
+    if (u === dst) break;
+    if (f - h(u) > g[u] + 1e-6) continue;
+    for (const e of G.adj[u]) {
+      const E = G.edges[e], v = E.a === u ? E.b : E.a;
+      const c = g[u] + E.cost * (1 + 4 * (used.get(e) || 0));
+      if (c < g[v]) { g[v] = c; prev[v] = e; push(c + h(v), v); }
+    }
+  }
+  if (!isFinite(g[dst])) return null;
+  const path = [];
+  for (let u = dst; u !== src;) { const E = G.edges[prev[u]]; path.push(prev[u]); u = E.a === u ? E.b : E.a; }
+  return path.reverse();
+}
+
+// Join legs into a node list, cutting dead-end spurs (A→B→A) at waypoints.
+function stitch(G, start, legs) {
+  const nodes = [start], via = [];
+  for (const leg of legs) for (const e of leg) {
+    const E = G.edges[e], u = nodes[nodes.length - 1], v = E.a === u ? E.b : E.a;
+    if (nodes.length >= 2 && nodes[nodes.length - 2] === v && via[via.length - 1] === e) { nodes.pop(); via.pop(); }
+    else { nodes.push(v); via.push(e); }
+  }
+  return { nodes, via };
+}
+
+function measure(G, r) {
+  let len = 0, rep = 0; const seen = new Map();
+  for (const e of r.via) { const L = G.edges[e].len; len += L; const c = (seen.get(e) || 0) + 1; seen.set(e, c); if (c > 1) rep += L; }
+  return { len, repeat: len ? rep / len : 0 };
+}
+
+function routeThrough(G, start, wps, out) {
+  const used = new Map(), legs = [], stops = [start, ...wps, ...(out ? [] : [start])];
+  for (let i = 1; i < stops.length; i++) {
+    if (stops[i] === stops[i - 1]) continue;
+    const leg = shortest(G, stops[i - 1], stops[i], used);
+    if (!leg) return null;
+    legs.push(leg);
+    for (const e of leg) used.set(e, (used.get(e) || 0) + 1);
+  }
+  const r = stitch(G, start, legs);
+  if (out) { // mirror the outward leg back to the start
+    r.nodes = r.nodes.concat(r.nodes.slice(0, -1).reverse());
+    r.via = r.via.concat(r.via.slice().reverse());
+  }
+  return r;
+}
+
+// One candidate route for a given heading. Rescales the shape until its length is close to target.
+function makeRoute(G, startPt, target, heading, mode, spin) {
+  const start = nearest(G, startPt);
+  const out = mode === 'out';
+  let scale = out ? target / 2 / 1.25 : target / (5.66 * 1.25), best = null;
+  for (let it = 0; it < 7; it++) {
+    let wps;
+    if (out) wps = [nearest(G, offset(G.pts[start], scale, heading))];
+    else {
+      const c = offset(G.pts[start], scale, heading);
+      wps = [1, 2, 3].map(k => nearest(G, offset(c, scale, heading + 180 + spin * 90 * k)));
+    }
+    const r = routeThrough(G, start, wps, out);
+    if (!r || r.via.length < 2) { scale *= 1.3; continue; }
+    const m = measure(G, r), err = Math.abs(m.len - target) / target;
+    if (out) m.repeat = 0; // an out-and-back repeats itself by design
+    const score = err + .6 * m.repeat;
+    if (!best || score < best.score) best = { ...r, ...m, err, score, heading };
+    if (err < .025) break;
+    scale *= Math.pow(target / m.len, .85);
+  }
+  return best;
+}
+
+function makeOptions(G, startPt, target, mode, prefHeading, count = 6) {
+  const base = prefHeading == null ? Math.random() * 360 : prefHeading;
+  const spread = prefHeading == null ? 360 / count : 25;
+  const res = [];
+  for (let i = 0; i < count; i++) {
+    const h = prefHeading == null ? base + i * spread : base + (i - (count - 1) / 2) * spread / 1.5;
+    const r = makeRoute(G, startPt, target, (h + 360) % 360, mode, i % 2 ? 1 : -1);
+    if (r) res.push(r);
+  }
+  return res.sort((a, b) => a.score - b.score);
+}
+
+function toGPX(G, r, name) {
+  const pts = r.nodes.map(i => `<trkpt lat="${G.pts[i][0].toFixed(6)}" lon="${G.pts[i][1].toFixed(6)}"/>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Loop route maker" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${name}</name><trkseg>\n${pts}\n</trkseg></trk>\n</gpx>\n`;
+}
+if (typeof module !== 'undefined') module.exports = { dist, offset, overpassQuery, buildGraph, makeOptions, toGPX };
+// ===== CORE END =====
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const store = { get(k) { try { return JSON.parse(localStorage.getItem('loop:' + k)); } catch { return null; } },
+                set(k, v) { try { localStorage.setItem('loop:' + k, JSON.stringify(v)); } catch {} } };
+const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+
+const map = L.map('map', { zoomControl: true }).setView(store.get('view') || [53.35, -6.26], 13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map);
+map.on('moveend', () => store.set('view', [map.getCenter().lat, map.getCenter().lng]));
+
+let start = null, startMark = null, layer = L.layerGroup().addTo(map), cache = null, G = null, options = [], current = 0;
+
+const status = (t, err) => { $('status').textContent = t; $('status').className = err ? 'err' : ''; };
+const seg = id => { const el = $(id); el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; for (const x of el.children) x.setAttribute('aria-pressed', x === b); store.set(id, b.dataset.v); }); const s = store.get(id); if (s) for (const x of el.children) x.setAttribute('aria-pressed', x.dataset.v === s); };
+seg('mode'); seg('pref');
+const segVal = id => $(id).querySelector('[aria-pressed=true]').dataset.v;
+for (const id of ['km', 'dir']) { const v = store.get(id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => store.set(id, $(id).value)); }
+
+function setStart(p, label) {
+  start = p;
+  if (startMark) startMark.remove();
+  startMark = L.circleMarker(p, { radius: 9, color: '#fff', weight: 3, fillColor: '#0b0b10', fillOpacity: 1 }).addTo(map).bindTooltip('Start');
+  if (label) $('q').value = label;
+  status('Start set. Choose a distance and press Make route.');
+}
+map.on('click', e => setStart([e.latlng.lat, e.latlng.lng], `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`));
+const saved = store.get('start'); if (saved) setStart(saved.p, saved.label);
+
+$('here').onclick = () => {
+  if (!navigator.geolocation) return status('This browser cannot share your location. Click the map instead.', true);
+  status('Finding you…');
+  navigator.geolocation.getCurrentPosition(pos => {
+    const p = [pos.coords.latitude, pos.coords.longitude];
+    setStart(p, 'My location'); map.setView(p, 14); store.set('start', { p, label: 'My location' });
+  }, () => status('Location was not shared. Search a place or click the map.', true), { enableHighAccuracy: true, timeout: 15000 });
+};
+
+async function search() {
+  const q = $('q').value.trim(); if (!q) return;
+  status('Searching…');
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q));
+    const [hit] = await r.json();
+    if (!hit) return status('No place found with that name.', true);
+    const p = [+hit.lat, +hit.lon];
+    const label = hit.display_name.split(',').slice(0, 2).join(',');
+    setStart(p, label); map.setView(p, 14); store.set('start', { p, label });
+  } catch { status('Search failed. Click the map to set a start instead.', true); }
+}
+$('find').onclick = search;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+
+async function fetchNetwork(center, radius) {
+  const body = 'data=' + encodeURIComponent(overpassQuery(center, radius));
+  let lastErr;
+  for (const url of ENDPOINTS) {
+    try {
+      const res = await fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const reader = res.body.getReader(), chunks = []; let got = 0;
+      for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; status(`Downloading paths and streets… ${(got / 1e6).toFixed(1)} MB`); }
+      return JSON.parse(await new Blob(chunks).text());
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+$('gen').onclick = async () => {
+  if (!start) return status('Set a start point first: search, use your location, or click the map.', true);
+  const km = parseFloat($('km').value);
+  if (!(km >= 1 && km <= 42)) return status('Pick a distance between 1 and 42 km.', true);
+  const mode = segVal('mode'), pref = segVal('pref'), target = km * 1000;
+  const radius = target * (mode === 'out' ? .45 : .34) + 400;
+  $('gen').disabled = true;
+  try {
+    const key = start.join() + pref;
+    if (!cache || cache.key !== key || cache.radius < radius) {
+      status('Downloading paths and streets…');
+      const osm = await fetchNetwork(start, radius);
+      status('Building the path network…');
+      await new Promise(r => setTimeout(r, 20));
+      cache = { key, radius, G: buildGraph(osm, pref) };
+    }
+    G = cache.G;
+    if (G.size < 20) throw new Error('No walkable paths found near this start point.');
+    status('Working out routes…');
+    await new Promise(r => setTimeout(r, 20));
+    const dir = $('dir').value;
+    options = makeOptions(G, start, target, mode, dir === '' ? null : +dir);
+    if (!options.length) throw new Error('Could not make a route here. Try another start point.');
+    show(0);
+    status('');
+  } catch (e) {
+    status(e.message.startsWith('HTTP') || e instanceof TypeError ? 'The map data service is busy. Try again in a minute.' : e.message, true);
+  } finally { $('gen').disabled = false; }
+};
+$('more').onclick = () => $('gen').click();
+
+function show(i) {
+  current = i; const r = options[i];
+  layer.clearLayers();
+  const line = r.nodes.map(n => G.pts[n]);
+  L.polyline(line, { color: '#fff', weight: 9, opacity: .9 }).addTo(layer);
+  L.polyline(line, { color: '#ff5a1f', weight: 5 }).addTo(layer);
+  let acc = 0, next = 1000;
+  for (let k = 1; k < line.length; k++) {
+    acc += dist(line[k - 1], line[k]);
+    while (acc >= next && next < r.len - 300) {
+      L.circleMarker(line[k], { radius: 3, color: '#ff5a1f', fillOpacity: 1 }).addTo(layer)
+        .bindTooltip(String(next / 1000), { permanent: true, direction: 'top', className: 'kmtip', offset: [0, -4] });
+      next += 1000;
+    }
+  }
+  map.fitBounds(L.latLngBounds(line), { padding: [30, 30] });
+  $('result').style.display = 'flex';
+  $('dist').innerHTML = `${(r.len / 1000).toFixed(2)} <small>km</small>`;
+  const compass = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(r.heading / 45) % 8];
+  $('meta').textContent = segVal('mode') === 'out'
+    ? `Out and back, heading ${compass}.`
+    : `Loop heading ${compass} first. ${Math.round(r.repeat * 100)}% of it runs on the same stretch twice.`;
+  $('opts').innerHTML = options.map((o, k) => `<button type="button" data-i="${k}" aria-current="${k === i}">${(o.len / 1000).toFixed(1)} km</button>`).join('');
+}
+$('opts').addEventListener('click', e => { const b = e.target.closest('button'); if (b) show(+b.dataset.i); });
+
+$('gpx').onclick = () => {
+  const r = options[current]; if (!r) return;
+  const name = `${(r.len / 1000).toFixed(1)} km ${segVal('mode') === 'out' ? 'out and back' : 'loop'}`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([toGPX(G, r, name)], { type: 'application/gpx+xml' }));
+  a.download = name.replace(/ /g, '-') + '.gpx';
+  document.body.appendChild(a); a.click(); a.remove();
+};
+}
+</script>
+</body>
+</html>
