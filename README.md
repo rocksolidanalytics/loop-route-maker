@@ -8,12 +8,17 @@ Open `index.html` in a normal browser (Chrome, Safari, Firefox). Then:
 
 1. Set a start: **Use my location**, search a place, or click the map.
 2. Enter a distance in km, pick **Loop** or **Out and back**, and optionally a direction.
-3. Press **Make route**. Pick from six options, then **Download GPX** for your watch or Strava.
+3. Press **Make route**. Step through six different routes of that distance with the ‹ › arrows on the map (or the arrow keys).
+4. **More like this** gives variations on the route you're looking at: same direction, different shapes and turns. **All new routes** starts over.
+5. **Download GPX** for your watch or Strava.
+
+Switch between the street map and satellite imagery (Esri World Imagery) with the control at the top right.
 
 ## How it works
 
 - Downloads the paths and streets around the start from the Overpass API.
-- Places turning points on a circle through the start, routes between them (A* search), and rescales the circle until the route length matches the target.
+- Places two, three or four turning points on a circle through the start, routes between them (A* search), and rescales the circle until the route length matches the target.
+- Routes that share more than 70% of their path with one already listed are dropped, so the options are genuinely different.
 - Stretches already used cost more, so loops rarely double back; dead-end detours are cut out.
 - "Paths and quiet streets" makes footpaths, tracks and residential streets cheaper than main roads. Motorways, private paths and paths with no foot access are left out.
 

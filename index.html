@@ -17,9 +17,9 @@ aside{padding:20px;overflow-y:auto;border-right:1px solid var(--line);display:fl
 h1{font:700 32px/1.05 "Space Grotesk",system-ui,sans-serif;margin:0}
 p{margin:0}
 .sub{color:var(--mute);font-size:14px}
-label{display:block;font-size:13px;color:var(--mute);margin-bottom:4px}
+aside label{display:block;font-size:13px;color:var(--mute);margin-bottom:4px}
 input,select,button{font:inherit;font-size:16px;border-radius:10px;min-height:44px}
-input,select{width:100%;padding:8px 12px;border:1px solid var(--line);background:var(--field);color:var(--ink)}
+aside input,aside select{width:100%;padding:8px 12px;border:1px solid var(--line);background:var(--field);color:var(--ink)}
 button{border:0;padding:10px 14px;cursor:pointer;background:var(--field);color:var(--ink);font-weight:600}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 button:disabled{opacity:.5;cursor:default}
@@ -41,6 +41,17 @@ button:disabled{opacity:.5;cursor:default}
 #map{height:100vh}
 .kmtip{background:var(--acc);color:#fff;border:0;font:600 12px Inter,sans-serif;padding:1px 5px;border-radius:6px;box-shadow:none}
 .kmtip::before{display:none}
+.cycle{display:none;align-items:center;gap:4px;background:#0b0b10e6;color:#fff;border-radius:999px;padding:4px;font:600 15px Inter,sans-serif}
+.cycle.on{display:flex}
+.cycle button{background:none;color:#fff;width:44px;height:44px;border-radius:50%;font-size:24px;line-height:1;padding:0}
+.cycle span{min-width:4.5em;text-align:center}
+.leaflet-control-layers{font:15px Inter,sans-serif;border-radius:10px!important}
+.leaflet-control-layers-expanded{padding:4px 10px}
+.leaflet-control-layers label{margin:0;color:#0b0b10;font-size:15px}
+.leaflet-control-layers label>span{display:flex;align-items:center;gap:6px;min-height:36px;cursor:pointer}
+.leaflet-control-layers input{min-height:0;width:18px;height:18px;margin:0;accent-color:var(--acc)}
+.leaflet-control-attribution{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.leaflet-bottom.leaflet-left .cycle{margin-bottom:22px}
 @media(max-width:760px){
   html,body{height:auto}
   body{display:flex;flex-direction:column;overflow:visible}
@@ -107,13 +118,14 @@ button:disabled{opacity:.5;cursor:default}
     <div class="big" id="dist">0 <small>km</small></div>
     <p class="note" id="meta"></p>
     <div>
-      <label>Other options</label>
+      <label>Routes of this distance</label>
       <div id="opts"></div>
     </div>
     <div class="row">
-      <button id="gpx" type="button">Download GPX</button>
-      <button id="more" type="button">New options</button>
+      <button id="similar" type="button">More like this</button>
+      <button id="more" type="button">All new routes</button>
     </div>
+    <button id="gpx" type="button">Download GPX</button>
     <p class="note">The GPX file opens in Garmin, Coros, Suunto, Komoot and Strava (as a route).</p>
   </section>
 
@@ -294,40 +306,71 @@ function routeThrough(G, start, wps, out) {
 }
 
 // One candidate route for a given heading. Rescales the shape until its length is close to target.
-function makeRoute(G, startPt, target, heading, mode, spin) {
+// `shape` is the number of turning points: 2 gives a triangle, 3 a square, 4 a pentagon.
+function makeRoute(G, startPt, target, heading, mode, spin, shape = 3) {
   const start = nearest(G, startPt);
-  const out = mode === 'out';
-  let scale = out ? target / 2 / 1.25 : target / (5.66 * 1.25), best = null;
+  const out = mode === 'out', sides = shape + 1;
+  let scale = out ? target / 2 / 1.25 : target / (sides * 2 * Math.sin(Math.PI / sides) * 1.25), best = null;
   for (let it = 0; it < 7; it++) {
     let wps;
     if (out) wps = [nearest(G, offset(G.pts[start], scale, heading))];
     else {
       const c = offset(G.pts[start], scale, heading);
-      wps = [1, 2, 3].map(k => nearest(G, offset(c, scale, heading + 180 + spin * 90 * k)));
+      wps = Array.from({ length: shape }, (_, k) => nearest(G, offset(c, scale, heading + 180 + spin * 360 / sides * (k + 1))));
     }
     const r = routeThrough(G, start, wps, out);
     if (!r || r.via.length < 2) { scale *= 1.3; continue; }
     const m = measure(G, r), err = Math.abs(m.len - target) / target;
     if (out) m.repeat = 0; // an out-and-back repeats itself by design
     const score = err + .6 * m.repeat;
-    if (!best || score < best.score) best = { ...r, ...m, err, score, heading };
+    if (!best || score < best.score) best = { ...r, ...m, err, score, heading, spin, shape };
     if (err < .025) break;
     scale *= Math.pow(target / m.len, .85);
   }
   return best;
 }
 
-// Headings to try, best spread first. prefHeading null means any direction.
-function headings(prefHeading, count = 6) {
-  if (prefHeading == null) { const b = Math.random() * 360; return [0, 3, 1, 4, 2, 5].slice(0, count).map(i => (b + i * 360 / count) % 360); }
-  return [0, -1, 1, -2, 2, -3].slice(0, count).map(i => (prefHeading + i * 12 + 360) % 360);
+const SHAPES = [3, 2, 4];
+const norm = h => (h % 360 + 360) % 360;
+
+// Plans to try ({heading, spin, shape}), most different first. prefHeading null means any direction.
+function plans(prefHeading) {
+  const out = [];
+  if (prefHeading == null) {
+    const b = Math.random() * 360;
+    [0, 3, 1, 4, 2, 5, .5, 3.5, 1.5, 4.5, 2.5, 5.5].forEach((i, k) =>
+      out.push({ heading: norm(b + i * 60), spin: k % 2 ? 1 : -1, shape: SHAPES[k % 3] }));
+  } else {
+    [0, -1, 1, -2, 2, -3, 3, 0, -1, 1, -2, 2].forEach((i, k) =>
+      out.push({ heading: norm(prefHeading + i * 12), spin: k % 2 ? 1 : -1, shape: SHAPES[(k + (k >= 7 ? 1 : 0)) % 3] }));
+  }
+  return out;
+}
+
+// Plans for routes like `r`: same general direction, different shapes and turns.
+function similarPlans(r) {
+  const out = [];
+  for (const d of [0, 15, -15, 30, -30, 45, -45]) for (const shape of SHAPES) for (const spin of [r.spin, -r.spin]) {
+    if (d === 0 && shape === r.shape && spin === r.spin) continue;
+    out.push({ heading: norm(r.heading + d), spin, shape });
+  }
+  return out.sort((a, b) => Math.abs(norm(a.heading - r.heading + 180) - 180) - Math.abs(norm(b.heading - r.heading + 180) - 180)
+    || (a.shape !== r.shape) - (b.shape !== r.shape)).slice(0, 14);
+}
+
+// Share of the shorter route's length that the two routes have in common.
+function overlap(G, a, b) {
+  const inB = new Set(b.via);
+  let common = 0;
+  for (const e of new Set(a.via)) if (inB.has(e)) common += G.edges[e].len;
+  return common / Math.min(a.len, b.len);
 }
 
 function toGPX(line, name) {
   const pts = line.map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}"/>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Loop route maker" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${name}</name><trkseg>\n${pts}\n</trkseg></trk>\n</gpx>\n`;
 }
-if (typeof module !== 'undefined') module.exports = { dist, offset, overpassQuery, buildGraph, makeRoute, headings, routeLine, toGPX };
+if (typeof module !== 'undefined') module.exports = { dist, offset, overpassQuery, buildGraph, makeRoute, plans, similarPlans, overlap, routeLine, toGPX };
 // ===== CORE END =====
 </script>
 <script>
@@ -338,8 +381,30 @@ const store = { get(k) { try { return JSON.parse(localStorage.getItem('loop:' + 
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 const map = L.map('map', { zoomControl: true }).setView(store.get('view') || [53.35, -6.26], 13);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map);
 map.on('moveend', () => store.set('view', [map.getCenter().lat, map.getCenter().lng]));
+
+// Base maps: OpenStreetMap, or Esri satellite imagery with place names and roads on top.
+const esri = s => `https://server.arcgisonline.com/ArcGIS/rest/services/${s}/MapServer/tile/{z}/{y}/{x}`;
+const bases = {
+  Map: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }),
+  Satellite: L.layerGroup([
+    L.tileLayer(esri('World_Imagery'), { maxZoom: 19, maxNativeZoom: 18, attribution: 'Imagery © Esri, Maxar · © OpenStreetMap contributors' }),
+    L.tileLayer(esri('Reference/World_Transportation'), { maxZoom: 19, maxNativeZoom: 18, opacity: .6 }),
+    L.tileLayer(esri('Reference/World_Boundaries_and_Places'), { maxZoom: 19, maxNativeZoom: 18 })
+  ])
+};
+(bases[store.get('base')] || bases.Map).addTo(map);
+L.control.layers(bases, null, { collapsed: false, position: 'topright' }).addTo(map);
+map.on('baselayerchange', e => store.set('base', e.name));
+
+// Previous / next arrows on the map for stepping through routes.
+const Cycle = L.Control.extend({ onAdd() {
+  const d = L.DomUtil.create('div', 'cycle');
+  d.innerHTML = '<button type="button" id="prev" aria-label="Previous route">‹</button><span id="count"></span><button type="button" id="next" aria-label="Next route">›</button>';
+  L.DomEvent.disableClickPropagation(d);
+  return d;
+} });
+new Cycle({ position: 'bottomleft' }).addTo(map);
 
 let start = null, startMark = null, layer = L.layerGroup().addTo(map), net = null, G = null, options = [], current = 0, run = 0, busy = false;
 
@@ -428,11 +493,14 @@ function prefetch() {
   if (start && km >= 1 && km <= 42) network(start, reach(km, segVal('mode'))).catch(() => {});
 }
 
-$('gen').onclick = async () => {
+const WANT = 6;
+
+// Settle the map and settings, then fill `options` from `todo` plans, skipping near-copies of routes already listed.
+async function build(todo, keep) {
   if (!start) return status('Set a start point first: search, use your location, or click the map.', true);
   const km = parseFloat($('km').value);
   if (!(km >= 1 && km <= 42)) return status('Pick a distance between 1 and 42 km.', true);
-  const mode = segVal('mode'), target = km * 1000, me = ++run, dir = $('dir').value;
+  const mode = segVal('mode'), target = km * 1000, me = ++run;
   busy = true;
   try {
     status(net && net.bytes ? `Downloading paths and streets… ${(net.bytes / 1e6).toFixed(1)} MB` : 'Downloading paths and streets…');
@@ -440,28 +508,48 @@ $('gen').onclick = async () => {
     if (me !== run) return;
     if (g.size < 20) throw new Error('No walkable paths found near this start point.');
     G = g; G.pref = segVal('pref');
-    options = [];
-    const hs = headings(dir === '' ? null : +dir);
-    for (let i = 0; i < hs.length; i++) {
-      status(`Working out routes… ${i + 1} of ${hs.length}`);
+    if (keep && (keep.g !== G || keep.mode !== mode)) keep = null; // start, area or route type changed
+    const list = todo(mode);
+    options = keep ? [keep] : [];
+    if (keep) show(0);
+    for (let i = 0; i < list.length && options.length < WANT; i++) {
+      status(`Working out routes… ${options.length + 1} of ${WANT}`);
       await tick();
       if (me !== run) return;
-      const r = makeRoute(G, start, target, hs[i], mode, i % 2 ? 1 : -1);
-      if (!r) continue;
-      r.line = routeLine(G, r); r.mode = mode;
+      const p = list[i], r = makeRoute(G, start, target, p.heading, mode, p.spin, p.shape);
+      if (!r || options.some(o => overlap(G, r, o) > .7)) continue;
+      r.line = routeLine(G, r); r.mode = mode; r.g = G;
       options.push(r);
       if (options.length === 1) { show(0); window.scrollTo({ top: 0, behavior: 'smooth' }); } else drawChips();
     }
     if (!options.length) throw new Error('Could not make a route here. Try another start point.');
-    status('');
+    status(options.length < 2 ? 'Only one route fits here. Try another distance or start point.' : '');
   } catch (e) {
     if (me === run) status(e.message, true);
   } finally { if (me === run) busy = false; }
-};
+}
+
+$('gen').onclick = () => { const dir = $('dir').value; build(() => plans(dir === '' ? null : +dir)); };
 $('more').onclick = () => $('gen').click();
+$('similar').onclick = () => {
+  const r = options[current]; if (!r) return;
+  build(mode => mode === 'out'
+    ? [8, -8, 16, -16, 24, -24, 32, -32, 40, -40].map(d => ({ heading: (r.heading + d + 360) % 360, spin: 1, shape: 1 }))
+    : similarPlans(r), r);
+};
+
+const step = d => { if (options.length > 1) show((current + d + options.length) % options.length); };
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+addEventListener('keydown', e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || '')) return;
+  if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1);
+});
 
 function drawChips() {
   $('opts').innerHTML = options.map((o, k) => `<button type="button" data-i="${k}" aria-current="${k === current}">${(o.len / 1000).toFixed(1)} km</button>`).join('');
+  $('count').textContent = `${current + 1} of ${options.length}`;
+  $('prev').parentNode.classList.toggle('on', options.length > 1);
 }
 
 function show(i) {
