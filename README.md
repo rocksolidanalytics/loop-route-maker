@@ -15,6 +15,15 @@ Open `index.html` in a normal browser (Chrome, Safari, Firefox). Then:
 
 Switch between the street map and satellite imagery (Esri World Imagery) with the control at the top right.
 
+## Install as an app
+
+The page is a Progressive Web App, so it can sit on your home screen and open full screen like an app.
+
+- **Android (Chrome):** open the page, then tap **Install** in the banner, or ⋮ → **Add to Home screen** / **Install app**.
+- **iPhone (Safari):** tap **Share** → **Add to Home Screen**.
+
+The app opens even without signal. Making a route still needs a connection, to download map data.
+
 ## How it works
 
 - Downloads the paths and streets around the start from the Overpass API.

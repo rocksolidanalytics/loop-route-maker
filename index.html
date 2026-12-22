@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Loop route maker</title>
 <meta name="description" content="Makes a running loop of a chosen distance from where you are, using only the OpenStreetMap path and road network. It uses no data about where other people run.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#ff5a1f">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Loop routes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap">
@@ -38,6 +46,12 @@ button:disabled{opacity:.5;cursor:default}
 #opts button{min-height:36px;padding:6px 10px;font-size:14px;font-weight:500}
 #opts button[aria-current=true]{background:var(--acc);color:#fff}
 .note{font-size:13px;color:var(--mute)}
+#install{display:none;align-items:center;gap:12px;padding:12px;border-radius:12px;background:var(--field)}
+#install.on{display:flex}
+#install img{width:44px;height:44px;border-radius:10px;flex:none}
+#install p{flex:1;font-size:14px}
+#install button{background:var(--acc);color:#fff;flex:none}
+#install #installClose{background:none;color:var(--mute);font-size:24px;padding:0;width:44px}
 .stats{display:flex;align-items:baseline;gap:24px;flex-wrap:wrap}
 #up{color:var(--acc);font-size:36px}
 #up small{font-size:16px}
@@ -72,6 +86,13 @@ button:disabled{opacity:.5;cursor:default}
   <div>
     <h1>Loop route maker</h1>
     <p class="sub">Pick a start point and a distance to get a running route. It's built only from the OpenStreetMap path and road network, with no data about where other people run.</p>
+  </div>
+
+  <div id="install">
+    <img src="icons/icon-192.png" alt="">
+    <p id="installText">Add Loop routes to your home screen to open it like an app.</p>
+    <button id="installBtn" type="button">Install</button>
+    <button id="installClose" type="button" aria-label="Not now">×</button>
   </div>
 
   <div>
@@ -708,6 +729,37 @@ $('gpx').onclick = () => {
 };
 
 const saved = store.get('start'); if (saved) setStart(saved.p, saved.label);
+
+// ---- Install as an app ----
+// Android Chrome/Edge offer an install prompt; iPhone Safari needs Share > Add to Home Screen.
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let installEvent = null;
+const showInstall = (text, button) => {
+  if (standalone || store.get('installDismissed')) return;
+  $('installText').textContent = text;
+  $('installBtn').style.display = button ? '' : 'none';
+  $('install').classList.add('on');
+};
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installEvent = e;
+  showInstall('Add Loop routes to your home screen to open it like an app.', true);
+});
+$('installBtn').onclick = async () => {
+  if (!installEvent) return;
+  installEvent.prompt();
+  await installEvent.userChoice.catch(() => {});
+  installEvent = null; $('install').classList.remove('on');
+};
+$('installClose').onclick = () => { store.set('installDismissed', true); $('install').classList.remove('on'); };
+addEventListener('appinstalled', () => $('install').classList.remove('on'));
+const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (!standalone) setTimeout(() => {
+  if (installEvent) return;
+  if (ios) showInstall('To add this as an app: tap the Share button, then Add to Home Screen.', false);
+  else if (/android/i.test(navigator.userAgent)) showInstall('To add this as an app: open this page in Chrome, tap ⋮, then Add to Home screen or Install app.', false);
+}, 2500);
+
+if ('serviceWorker' in navigator && isSecureContext && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 </script>
 </body>
